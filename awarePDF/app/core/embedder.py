@@ -61,4 +61,6 @@ def embed_query(query: str) -> np.ndarray:
     """Embed a search query (with the BGE instruction prefix for BGE models)."""
     if "bge" in settings.EMBEDDING_MODEL.lower():
         query = _BGE_QUERY_PREFIX + query
-    return _get_model().encode(query, normalize_embeddings=True, convert_to_numpy=True).astype(np.float32)
+    return _get_model().encode(
+        query, normalize_embeddings=True, convert_to_numpy=True, show_progress_bar=False,
+    ).astype(np.float32)

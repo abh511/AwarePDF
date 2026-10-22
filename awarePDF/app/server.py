@@ -22,10 +22,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 import config.settings as settings
+from app.core.embedder import embed_query
 from app.core.image_extractor import (
     description_progress, get_image_paths_for_pdf, start_background_description,
 )
 from app.core.pdf_processor import get_page_count, process_pdf
+from app.core.retriever import retrieve
 from app.core.vector_store import (
     add_image_chunks, delete_collection, get_chunk_count, images_pending,
     index_chunks, is_indexed, mark_images_done,
@@ -158,12 +160,24 @@ def _book_status(pdf_hash: str, book: dict) -> dict:
 # App
 # ------------------------------------------------------------
 
+def _warm_up(pdf_hashes: list[str]) -> None:
+    """Load the local models and BM25 indices so the first question isn't ~10s slower."""
+    try:
+        for pdf_hash in pdf_hashes:
+            retrieve(pdf_hash, "introduction")
+        if not pdf_hashes:
+            embed_query("warm up")
+    except Exception:
+        logger.exception("Model warm-up failed (non-fatal)")
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     _backfill_library()
-    for pdf_hash in _load_library():
-        if is_indexed(pdf_hash):
-            _start_image_descriptions(pdf_hash)
+    indexed = [h for h in _load_library() if is_indexed(h)]
+    for pdf_hash in indexed:
+        _start_image_descriptions(pdf_hash)
+    threading.Thread(target=_warm_up, args=(indexed,), name="warm-up", daemon=True).start()
     yield
     _executor.shutdown(wait=False, cancel_futures=True)
 

@@ -103,14 +103,18 @@ def _section_pages(pdf_hash: str, focus: str) -> tuple[int, int] | None:
     headings = [(t, p) for t, p in headings if counts[t.lower()] < 3]
 
     words = re.findall(r"\w+", focus.lower())
-    matches = [
-        (len((_section_number(t) or "").split(".")) if _section_number(t) else 0, i)
-        for i, (t, _) in enumerate(headings)
-        if words and all(w in t.lower() for w in words)
-    ]
+    matches = []
+    for i, (t, _) in enumerate(headings):
+        if not words or not all(w in t.lower() for w in words):
+            continue
+        number = _section_number(t)
+        # Closest wording first ("Chapter 6. Decision Trees" beats "Decision Trees Have a
+        # High Variance"), then chapter titles over numbered subsections
+        extra_words = len(re.findall(r"\w+", _NUMBER_RE.sub("", t, count=1))) - len(words)
+        matches.append((extra_words, len(number.split(".")) if number else 0, i))
     if not matches:
         return None
-    _, index = min(matches)  # prefer chapter titles over numbered subsections
+    *_, index = min(matches)
     title, start = headings[index]
 
     number = _section_number(title)

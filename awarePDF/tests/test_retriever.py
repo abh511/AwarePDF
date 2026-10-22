@@ -96,3 +96,14 @@ def test_section_pages_follow_numbering(monkeypatch):
     assert retriever._section_pages("x", "IPv4 header") == (14, 10**9)
     assert retriever._section_pages("x", "computer networks") is None  # running header ignored
     assert retriever._section_pages("x", "quantum") is None
+
+
+def test_section_pages_prefer_closest_heading(monkeypatch):
+    outline = [
+        ("Chapter 6. Decision Trees", 258), ("Training and Visualizing a Decision Tree", 258),
+        ("Decision Trees Have a High Variance", 270), ("Chapter 7. Ensemble Learning", 274),
+    ]
+    monkeypatch.setattr(retriever, "get_outline", lambda _h: [
+        {"text": t, "metadata": {"page_number": p}} for t, p in outline
+    ])
+    assert retriever._section_pages("x", "decision trees") == (258, 273)
