@@ -6,6 +6,7 @@ BGE retrieval instruction prefix, which noticeably improves search quality.
 
 from __future__ import annotations
 
+import threading
 from typing import Callable, Optional
 
 import numpy as np
@@ -20,15 +21,20 @@ logger = get_logger(__name__)
 _BGE_QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
 
 _embedding_model: Optional[SentenceTransformer] = None
+# Startup warm-up and background figure indexing can both trigger the first load;
+# two concurrent loads crash with "Cannot copy out of meta tensor".
+_model_lock = threading.Lock()
 
 
 def _get_model() -> SentenceTransformer:
     """Return singleton embedding model instance."""
     global _embedding_model
     if _embedding_model is None:
-        device = get_best_device()
-        logger.info("Loading embedding model %s on %s", settings.EMBEDDING_MODEL, device)
-        _embedding_model = SentenceTransformer(settings.EMBEDDING_MODEL, device=device)
+        with _model_lock:
+            if _embedding_model is None:
+                device = get_best_device()
+                logger.info("Loading embedding model %s on %s", settings.EMBEDDING_MODEL, device)
+                _embedding_model = SentenceTransformer(settings.EMBEDDING_MODEL, device=device)
     return _embedding_model
 
 
