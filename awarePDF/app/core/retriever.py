@@ -21,7 +21,7 @@ logger = get_logger(__name__)
 
 def _require_collection(pdf_hash: str):
     collection = vector_store.get_collection(pdf_hash)
-    if collection is None:
+    if not vector_store.collection_is_ready(collection):
         raise ValueError("This PDF has not been indexed yet.")
     return collection
 

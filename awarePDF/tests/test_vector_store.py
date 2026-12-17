@@ -91,3 +91,35 @@ def test_image_chunks_added_incrementally_and_idempotently():
     vs.mark_images_done("imagetest")
     assert vs.images_pending("imagetest") is False
     assert vs.is_indexed("imagetest") is True
+
+
+def test_index_compatibility_and_embedding_batches(monkeypatch):
+    monkeypatch.setattr(vs, "_ADD_BATCH_SIZE", 3)
+    sizes = []
+    progress = []
+
+    def embed_batch(texts):
+        sizes.append(len(texts))
+        return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(vs.embedder, "embed_documents", embed_batch)
+    collection = vs.index_chunks("batched", CHUNKS, lambda fraction, _: progress.append(fraction))
+    assert sizes == [3, 1]
+    assert progress == [0.75, 1.0]
+    assert vs.is_indexed("batched")
+    monkeypatch.setattr(settings, "EMBEDDING_MODEL", "another-model")
+    assert not vs.is_indexed("batched")
+    collection.modify(metadata={"complete": True})
+    assert not vs.is_indexed("batched")
+
+
+def test_keyword_search_refreshes_after_image_replacement():
+    from app.core import hybrid_search
+
+    collection = vs.index_chunks("updatedimage", CHUNKS[:3])
+    image = dict(CHUNKS[3], id="image-1", text="axolotl")
+    vs.add_image_chunks("updatedimage", [image])
+    assert hybrid_search.bm25_search(collection, "axolotl")
+    vs.add_image_chunks("updatedimage", [dict(image, text="pangolin")])
+    assert hybrid_search.bm25_search(collection, "pangolin")[0]["id"] == "image-1"
+    assert not hybrid_search.bm25_search(collection, "axolotl")

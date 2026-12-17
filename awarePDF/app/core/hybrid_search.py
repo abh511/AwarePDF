@@ -13,7 +13,6 @@ import threading
 import numpy as np
 from rank_bm25 import BM25Okapi
 
-from app.core import vector_store
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -31,6 +30,8 @@ def _tokenize(text: str) -> list[str]:
 
 
 def _get_index(collection) -> tuple[BM25Okapi, list[dict]] | None:
+    from app.core import vector_store
+
     count = collection.count()
     with _lock:
         cached = _bm25_indices.get(collection.name)
@@ -69,7 +70,10 @@ def reciprocal_rank_fusion(result_lists: list[list[dict]], k: int) -> list[dict]
     return [{**chunks[i], "fusion_score": scores[i]} for i in ranked]
 
 
-def clear_bm25_indices() -> None:
-    """Clear all BM25 indices from memory."""
+def clear_bm25_indices(collection_name: str | None = None) -> None:
+    """Discard one cached keyword index, or all of them."""
     with _lock:
-        _bm25_indices.clear()
+        if collection_name is None:
+            _bm25_indices.clear()
+        else:
+            _bm25_indices.pop(collection_name, None)

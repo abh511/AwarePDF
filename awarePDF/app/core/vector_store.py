@@ -13,8 +13,9 @@ from typing import TYPE_CHECKING, Callable
 
 import chromadb
 from chromadb.api import ClientAPI
+from chromadb.errors import NotFoundError
 
-from app.core import embedder
+from app.core import embedder, hybrid_search
 from app.utils.logger import get_logger
 import config.settings as settings
 
@@ -53,15 +54,19 @@ def _collection_name(pdf_hash: str) -> str:
 def get_collection(pdf_hash: str) -> Collection | None:
     """Return the collection for a PDF, or None if it does not exist."""
     name = _collection_name(pdf_hash)
-    if name not in {c.name for c in _get_client().list_collections()}:
+    try:
+        return _get_client().get_collection(name=name, embedding_function=None)
+    except NotFoundError:
         return None
-    return _get_client().get_collection(name=name, embedding_function=None)
+
+
+def collection_is_ready(collection: Collection | None) -> bool:
+    metadata = (collection.metadata or {}) if collection is not None else {}
+    return bool(metadata.get("complete")) and metadata.get("embedding_model") == settings.EMBEDDING_MODEL
 
 
 def is_indexed(pdf_hash: str) -> bool:
-    """True when the PDF has a fully written collection."""
-    collection = get_collection(pdf_hash)
-    return bool(collection and (collection.metadata or {}).get("complete"))
+    return collection_is_ready(get_collection(pdf_hash))
 
 
 def get_chunk_count(pdf_hash: str) -> int:
@@ -72,6 +77,7 @@ def get_chunk_count(pdf_hash: str) -> int:
 def delete_collection(pdf_hash: str) -> None:
     if get_collection(pdf_hash) is not None:
         _get_client().delete_collection(name=_collection_name(pdf_hash))
+        hybrid_search.clear_bm25_indices(_collection_name(pdf_hash))
         logger.info("Deleted collection for %s", pdf_hash[:12])
 
 
@@ -121,22 +127,21 @@ def index_chunks(
         embedding_function=None,
     )
 
-    def report(fraction: float) -> None:
-        if progress_callback:
-            progress_callback(fraction, f"Embedding chunks ({int(fraction * len(chunks))}/{len(chunks)})")
-
-    embeddings = embedder.embed_documents([_embedding_text(c) for c in chunks], progress_callback=report)
-
     for start in range(0, len(chunks), _ADD_BATCH_SIZE):
         batch = chunks[start:start + _ADD_BATCH_SIZE]
+        embeddings = embedder.embed_documents([_embedding_text(c) for c in batch])
         collection.add(
             ids=[_chunk_id(c) for c in batch],
             documents=[c["text"] for c in batch],
             metadatas=[_metadata(c) for c in batch],
-            embeddings=embeddings[start:start + _ADD_BATCH_SIZE],
+            embeddings=embeddings,
         )
 
-    collection.modify(metadata={"complete": True, "pdf_hash": pdf_hash})
+        if progress_callback:
+            done = start + len(batch)
+            progress_callback(done / len(chunks), f"Indexed chunks ({done}/{len(chunks)})")
+
+    collection.modify(metadata={"complete": True, "pdf_hash": pdf_hash, "embedding_model": settings.EMBEDDING_MODEL})
     logger.info("Indexed %s chunks for %s", len(chunks), pdf_hash[:12])
     return collection
 
@@ -173,6 +178,7 @@ def add_image_chunks(pdf_hash: str, chunks: list[dict]) -> None:
         metadatas=[_metadata(c) for c in chunks],
         embeddings=embedder.embed_documents([_embedding_text(c) for c in chunks]),
     )
+    hybrid_search.clear_bm25_indices(collection.name)
     logger.info("Added %s diagram descriptions for %s", len(chunks), pdf_hash[:12])
 
 
@@ -180,7 +186,7 @@ def images_pending(pdf_hash: str) -> bool:
     """True when an indexed PDF still has diagrams waiting to be described."""
     collection = get_collection(pdf_hash)
     metadata = (collection.metadata or {}) if collection else {}
-    return bool(metadata.get("complete")) and not metadata.get("images_done")
+    return collection_is_ready(collection) and not metadata.get("images_done")
 
 
 def mark_images_done(pdf_hash: str) -> None:

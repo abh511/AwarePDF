@@ -29,7 +29,7 @@ from app.core.image_extractor import (
 from app.core.pdf_processor import get_page_count, process_pdf
 from app.core.retriever import retrieve
 from app.core.vector_store import (
-    add_image_chunks, delete_collection, get_chunk_count, images_pending,
+    add_image_chunks, delete_collection, get_chunk_count, get_collection, collection_is_ready, images_pending,
     index_chunks, is_indexed, mark_images_done,
 )
 from app.features.key_points import extract_key_points
@@ -81,7 +81,10 @@ def _backfill_library() -> None:
             if str(pdf) in known:
                 continue
             pdf_hash = get_pdf_hash(str(pdf))
-            if pdf_hash in library or not is_indexed(pdf_hash):
+            if pdf_hash in library:
+                continue
+            collection = get_collection(pdf_hash)
+            if collection is None or not (collection.metadata or {}).get("complete"):
                 continue
             try:
                 pages = get_page_count(pdf)
@@ -174,9 +177,15 @@ def _warm_up(pdf_hashes: list[str]) -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     _backfill_library()
-    indexed = [h for h in _load_library() if is_indexed(h)]
-    for pdf_hash in indexed:
-        _start_image_descriptions(pdf_hash)
+    indexed = []
+    for pdf_hash, book in _load_library().items():
+        collection = get_collection(pdf_hash)
+        if collection_is_ready(collection):
+            indexed.append(pdf_hash)
+            _start_image_descriptions(pdf_hash)
+        elif collection is not None and (collection.metadata or {}).get("complete") and Path(book["path"]).is_file():
+            _jobs[pdf_hash] = {"status": "queued", "progress": 0.0, "message": "Updating embedding index"}
+            _executor.submit(_process_job, pdf_hash, book["path"])
     threading.Thread(target=_warm_up, args=(indexed,), name="warm-up", daemon=True).start()
     yield
     _executor.shutdown(wait=False, cancel_futures=True)
